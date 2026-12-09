@@ -40,11 +40,12 @@ async function update() {
   const prUrl = currentPrUrl();
   if (current?.prUrl !== prUrl) {
     document.getElementById(BUTTON_ID)?.remove();
-    current = prUrl ? { prUrl, session: null } : null;
+    current = prUrl ? { prUrl, session: null, mine: false } : null;
     if (!prUrl) return;
     const response = await send({ type: 'lookup', prUrl });
     if (current?.prUrl !== prUrl) return;
     current.session = response.session ?? null;
+    current.mine = response.mine === true;
   }
   placeButton();
 }
@@ -54,23 +55,35 @@ function currentPrUrl() {
   return match && `https://github.com/${match[1]}/${match[2]}/pull/${match[3]}`;
 }
 
+// The helper sets mine whenever there is a session. Your own PR without one gets a disabled
+// button, so you can tell that lachs works.
 function placeButton() {
-  if (!current?.session) return;
+  if (!current?.mine) return;
   const actions = document.querySelector(HEADER_ACTIONS);
   const button = document.getElementById(BUTTON_ID);
   if (!actions || button?.parentElement === actions) return;
   actions.prepend(button ?? createButton(current.session));
 }
 
+// Without a session it is aria-disabled, not disabled, so the tooltip still shows on hover.
 function createButton(session) {
   const button = document.createElement('button');
   button.id = BUTTON_ID;
   button.type = 'button';
   button.className =
     'Button Button--iconOnly Button--invisible Button--medium tooltipped tooltipped-s';
-  button.setAttribute('aria-label', tooltip(session));
-  button.append(mascotIcon());
-  button.addEventListener('click', () => openSession(button));
+  const icon = mascotIcon();
+  button.append(icon);
+  if (session) {
+    button.setAttribute('aria-label', tooltip(session));
+    button.addEventListener('click', () => openSession(button));
+  } else {
+    button.setAttribute('aria-label', 'No Claude session on this Mac created this PR');
+    button.setAttribute('aria-disabled', 'true');
+    button.style.cursor = 'default';
+    icon.style.filter = 'grayscale(1)';
+    icon.style.opacity = '0.4';
+  }
   return button;
 }
 

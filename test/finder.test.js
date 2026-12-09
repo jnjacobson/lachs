@@ -234,6 +234,189 @@ test('rejects a URL that is not a pull request', () => {
   );
 });
 
+test.describe('when the output of gh pr create was cut', () => {
+  const BRANCH = 'feat/cart';
+  const AT = '2026-12-02T15:24:17.882Z';
+  const onGitHub = { createdAt: '2026-12-02T15:24:16Z', headRefName: BRANCH };
+  // Which repo each folder has checked out; any other folder is gone.
+  const checkouts = {
+    '/Users/jan/shop': 'acme/shop',
+    '/Users/jan/shop/.claude/worktrees/cart': 'acme/shop',
+    '/Users/jan/shop-second': 'acme/shop',
+    '/Users/jan/blog': 'acme/blog',
+  };
+  const lookup = (pr = onGitHub) =>
+    findCreatorSession(PR, {
+      configDirs: [configDir],
+      pullRequest: () => pr,
+      repoOf: (cwd) => checkouts[cwd] ?? null,
+    });
+
+  // `gh pr create … | tail -n 2` keeps gh's hint and drops the URL, so there is no gitOperation.
+  function cutCreation(
+    at = AT,
+    {
+      branch = BRANCH,
+      command = `${CREATE} 2>&1 | tail -n 2`,
+      cwd = '/Users/jan/shop',
+      startedAt = at,
+      output = 'hint',
+      isError = false,
+      sessionId,
+    } = {},
+  ) {
+    return [
+      { ...createCommand('toolu_1', startedAt, command), gitBranch: branch, cwd, sessionId },
+      {
+        type: 'user',
+        timestamp: at,
+        gitBranch: branch,
+        cwd,
+        message: {
+          content: [
+            { type: 'tool_result', tool_use_id: 'toolu_1', content: output, is_error: isError },
+          ],
+        },
+        toolUseResult: { stdout: output, stderr: '' },
+      },
+    ];
+  }
+
+  test('finds the session by the branch and time GitHub reports', () => {
+    writeTranscript(sessionFile('s1'), cutCreation());
+
+    assert.deepEqual(lookup(), {
+      sessionId: 's1',
+      title: 's1',
+      cwd: '/Users/jan/shop',
+      createdAt: AT,
+      configDir,
+    });
+  });
+
+  test('finds a branch named with --head', () => {
+    writeTranscript(
+      sessionFile('s1'),
+      cutCreation(AT, { branch: 'main', command: `${CREATE} --head ${BRANCH} | tail -1` }),
+    );
+
+    assert.equal(lookup().sessionId, 's1');
+  });
+
+  test('finds a creation in a checkout not named after the repo', () => {
+    writeTranscript(sessionFile('s1'), cutCreation(AT, { cwd: '/Users/jan/shop-second' }));
+
+    assert.equal(lookup().sessionId, 's1');
+  });
+
+  test('finds a creation whose folder is gone', () => {
+    writeTranscript(sessionFile('s1'), cutCreation(AT, { cwd: '/Users/jan/gone' }));
+
+    assert.equal(lookup().sessionId, 's1');
+  });
+
+  test('finds a creation from a Claude worktree of the repo', () => {
+    writeTranscript(
+      sessionFile('s1'),
+      cutCreation(AT, { cwd: '/Users/jan/shop/.claude/worktrees/cart' }),
+    );
+
+    assert.equal(lookup().sessionId, 's1');
+  });
+
+  test('finds a creation in the repo named with --repo', () => {
+    writeTranscript(
+      sessionFile('s1'),
+      cutCreation(AT, { cwd: '/Users/jan/elsewhere', command: `${CREATE} -R acme/shop | tail -1` }),
+    );
+
+    assert.equal(lookup().sessionId, 's1');
+  });
+
+  test('ignores a creation in another repo', () => {
+    writeTranscript(sessionFile('s1'), cutCreation(AT, { cwd: '/Users/jan/blog' }));
+    writeTranscript(
+      sessionFile('s2'),
+      cutCreation(AT, { command: `${CREATE} --repo acme/blog | tail -1` }),
+    );
+
+    assert.equal(lookup(), null);
+  });
+
+  test('finds a command that ran on long after creating the PR', () => {
+    writeTranscript(
+      sessionFile('s1'),
+      cutCreation('2026-12-02T15:34:17.000Z', { startedAt: '2026-12-02T15:24:10.000Z' }),
+    );
+
+    assert.equal(lookup().sessionId, 's1');
+  });
+
+  test('finds a creation whose command failed afterwards', () => {
+    writeTranscript(
+      sessionFile('s1'),
+      cutCreation(AT, {
+        command: `${CREATE} | tail -1 && npm test`,
+        output: '1 test failed',
+        isError: true,
+      }),
+    );
+
+    assert.equal(lookup().sessionId, 's1');
+  });
+
+  test('ignores calls that cannot create a PR', () => {
+    writeTranscript(sessionFile('s1'), cutCreation(AT, { command: `${CREATE} --web` }));
+    writeTranscript(sessionFile('s2'), cutCreation(AT, { command: `${CREATE} --dry-run | tail` }));
+
+    assert.equal(lookup(), null);
+  });
+
+  test('ignores a fork that copied the creation', () => {
+    writeTranscript(sessionFile('original'), cutCreation(AT, { sessionId: 'original' }));
+    writeTranscript(sessionFile('fork'), cutCreation(AT, { sessionId: 'original' }));
+
+    assert.equal(lookup().sessionId, 'original');
+  });
+
+  test('takes -H only from the gh call', () => {
+    writeTranscript(
+      sessionFile('s1'),
+      cutCreation(AT, {
+        branch: 'main',
+        command: `curl -H ${BRANCH} https://example.com; ${CREATE} | tail -1`,
+      }),
+    );
+
+    assert.equal(lookup(), null);
+  });
+
+  test('ignores a creation on another branch', () => {
+    writeTranscript(sessionFile('s1'), cutCreation(AT, { branch: 'feat/other' }));
+
+    assert.equal(lookup(), null);
+  });
+
+  test('ignores a creation at another time', () => {
+    writeTranscript(sessionFile('s1'), cutCreation('2026-12-02T15:34:17.000Z'));
+
+    assert.equal(lookup(), null);
+  });
+
+  test('finds nothing without GitHub', () => {
+    writeTranscript(sessionFile('s1'), cutCreation());
+
+    assert.equal(lookup(null), null);
+  });
+
+  test('does not ask GitHub when the transcript has the URL', () => {
+    writeTranscript(sessionFile('s1'), creation(AT));
+    const pullRequest = () => assert.fail('asked GitHub');
+
+    assert.equal(findCreatorSession(PR, { configDirs: [configDir], pullRequest }).sessionId, 's1');
+  });
+});
+
 test.describe('with an index', () => {
   const lookup = (url = PR) => findCreatorSession(url, { configDirs: [configDir], indexFile });
 
