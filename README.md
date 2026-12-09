@@ -72,7 +72,7 @@ lachs then finds sessions in those dirs too and resumes them with the right `CLA
 
 ## How it works
 
-The extension asks a local helper, registered as a native messaging host, which session created the PR. The helper searches the transcripts in `~/.claude/projects` (and the `projects` folder of each dir in `claudeConfigDirs`) for the PR's URL, using an index in `~/.cache/lachs/index.json` so only new or changed transcripts are read (delete it to rebuild; the first lookup after that takes a second or so), and checks the `sessions` folder next to it to see whether that session is still running. Nothing leaves your Mac.
+The extension asks a local helper, registered as a native messaging host, which session created the PR. The helper searches the transcripts in `~/.claude/projects` (and the `projects` folder of each dir in `claudeConfigDirs`) for the PR's URL, using an index in `~/.cache/lachs/index.json` so only new or changed transcripts are read (delete it to rebuild; the first lookup after that takes a second or so), and checks the `sessions` folder next to it to see whether that session is still running. When no transcript has the URL, for example because the output of `gh pr create` was cut with `| tail`, the helper asks GitHub through `gh` for the PR's branch and creation time, caches them in `~/.cache/lachs/pull-requests.json`, and looks for a `gh pr create` on that branch at that time. That query is the only thing that leaves your Mac.
 
 ## Development
 

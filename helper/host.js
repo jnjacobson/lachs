@@ -13,11 +13,22 @@ import {
   homePath,
   readConfig,
 } from './config.js';
-import { findCreatorSession, normalizePrUrl } from './finder.js';
+import { findCreatorSession, normalizePrUrl, repoSlug, writeJsonAtomically } from './finder.js';
 
 const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const HOME = os.homedir();
 const INDEX_FILE = path.join(HOME, '.cache', 'lachs', 'index.json');
+const PULL_REQUESTS_FILE = path.join(HOME, '.cache', 'lachs', 'pull-requests.json');
+const GH_DIRS = ['/opt/homebrew/bin', '/usr/local/bin'];
+const GH_TIMEOUT_MS = 5_000;
+const GH_RETRY_MS = 10 * 60 * 1000;
+// What GitHub answered during this run, by PR URL.
+const pullRequests = new Map();
+const PULL_REQUEST_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) { createdAt headRefName viewerDidAuthor }
+  }
+}`;
 const CLAUDE_WORKTREE = /^(.+?)\/\.claude\/worktrees\/([^/]+)/;
 // An app is an executable, bin/lachs-<name>, picked by "app" in the config. See README.md.
 const APPS_DIR = path.join(REPO, 'bin');
@@ -47,10 +58,67 @@ function lookup(prUrl) {
   const session = findCreatorSession(prUrl, {
     configDirs: claudeConfigDirs(),
     indexFile: INDEX_FILE,
+    pullRequest: () => pullRequest(prUrl),
+    repoOf: originRepo,
   });
   if (!session) return null;
   const pid = runningPid(session.sessionId, session.configDir);
   return { ...session, running: pid !== null, pid };
+}
+
+// { createdAt, headRefName, viewerDidAuthor } from GitHub, or null when gh fails. None of them
+// change, so each PR is asked for once; after a failure, not again for a while.
+function pullRequest(prUrl) {
+  const url = normalizePrUrl(prUrl);
+  if (!pullRequests.has(url)) pullRequests.set(url, cachedPullRequest(url));
+  return pullRequests.get(url);
+}
+
+function cachedPullRequest(url) {
+  const cache = readJson(PULL_REQUESTS_FILE) ?? {};
+  const retrying = (entry) => entry.failedAt && Date.now() - entry.failedAt < GH_RETRY_MS;
+  const cached = cache[url];
+  if (cached && (!cached.failedAt || retrying(cached))) return cached.failedAt ? null : cached;
+  const pr = askGitHub(url);
+  // Failures are kept only as long as they hold back a retry.
+  const kept = Object.entries(cache).filter(([, entry]) => !entry.failedAt || retrying(entry));
+  writeJsonAtomically(PULL_REQUESTS_FILE, {
+    ...Object.fromEntries(kept),
+    [url]: pr ?? { failedAt: Date.now() },
+  });
+  return pr;
+}
+
+function askGitHub(url) {
+  const [owner, name] = repoSlug(url).split('/');
+  const number = url.split('/').at(-1);
+  try {
+    const output = execFileSync(
+      ghBinary(),
+      [
+        'api',
+        'graphql',
+        '-f',
+        `query=${PULL_REQUEST_QUERY}`,
+        '-f',
+        `owner=${owner}`,
+        '-f',
+        `name=${name}`,
+        '-F',
+        `number=${number}`,
+      ],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: GH_TIMEOUT_MS },
+    );
+    return JSON.parse(output).data?.repository?.pullRequest ?? null;
+  } catch {
+    return null;
+  }
+}
+
+// Browsers start the host with a minimal PATH.
+function ghBinary() {
+  const dirs = [...(process.env.PATH ?? '').split(':').filter(Boolean), ...GH_DIRS];
+  return dirs.map((dir) => path.join(dir, 'gh')).find(isExecutableFile) ?? 'gh';
 }
 
 async function open(prUrl) {
@@ -204,8 +272,23 @@ function knownCheckout(repo, configDir) {
   );
 }
 
-function repoSlug(prUrl) {
-  return normalizePrUrl(prUrl).split('/').slice(3, 5).join('/');
+// "owner/name" of the GitHub repo checked out in dir (its origin), or null.
+function originRepo(dir) {
+  try {
+    const origin = execFileSync('/usr/bin/git', ['-C', dir, 'remote', 'get-url', 'origin'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return (
+      origin
+        .trim()
+        .replace(/\.git$/, '')
+        .match(/github\.com[:/]([^/]+\/[^/]+)$/)?.[1]
+        .toLowerCase() ?? null
+    );
+  } catch {
+    return null;
+  }
 }
 
 function extensionVersion() {
