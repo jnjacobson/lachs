@@ -20,7 +20,7 @@ REPO=$(cd "$(dirname "$0")/.." && pwd)
 apply_claude_env() {
   case "$1" in
     CLAUDE_CONFIG_DIR=) unset CLAUDE_CONFIG_DIR ;;
-    CLAUDE_CONFIG_DIR=*) export "$1" ;;
+    CLAUDE_CONFIG_DIR=*) export CLAUDE_CONFIG_DIR="${1#CLAUDE_CONFIG_DIR=}" ;;
   esac
 }
 
