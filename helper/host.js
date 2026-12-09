@@ -49,7 +49,12 @@ if (CLI_COMMANDS.includes(command)) {
 
 async function handle(message) {
   const version = extensionVersion();
-  if (message.type === 'lookup') return { version, session: lookup(message.prUrl) };
+  if (message.type === 'lookup') {
+    const session = lookup(message.prUrl);
+    // Your own PR without a session gets a disabled button, so a missing one means trouble.
+    const mine = session !== null || pullRequest(message.prUrl)?.viewerDidAuthor === true;
+    return { version, session, mine };
+  }
   if (message.type === 'open') return { version, ...(await open(message.prUrl)) };
   throw new TypeError(`Unknown message type: ${message.type}`);
 }
